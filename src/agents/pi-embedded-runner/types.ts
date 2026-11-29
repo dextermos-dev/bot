@@ -1,8 +1,22 @@
 import type { SessionSystemPromptReport } from "../../config/sessions/types.js";
 import type { MessagingToolSend } from "../pi-embedded-messaging.js";
 
+/**
+ * Tokens summed over every model call the run made, in every attempt (tool
+ * loops, retries, compaction retries). Unlike `usage.input`, which is the
+ * last call's prompt size, this is what the run actually spent.
+ */
+export type EmbeddedRunUsageTotals = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+};
+
 export type EmbeddedPiAgentMeta = {
   sessionId: string;
+  /** Accumulated usage for the whole run; see {@link EmbeddedRunUsageTotals}. */
+  runUsage?: EmbeddedRunUsageTotals;
   provider: string;
   model: string;
   compactionCount?: number;
@@ -74,6 +88,10 @@ export type EmbeddedPiRunResult = {
   messagingToolSentTargets?: MessagingToolSend[];
   // Count of successful cron.add tool calls in this run.
   successfulCronAdds?: number;
+  // Tool calls made by the attempt that produced this result, in order: the
+  // tool name and the runtime's one-line description of its arguments. Cron
+  // records these as a run's sources.
+  toolMetas?: Array<{ toolName: string; meta?: string }>;
   // True if the run was blocked by the bot wallet balance check.
   walletGated?: boolean;
   // User-facing wallet error message.

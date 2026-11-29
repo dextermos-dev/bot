@@ -364,6 +364,206 @@ Notes:
 - Isolated cron run sessions in `sessions.json` are pruned by `cron.sessionRetention` (default `24h`; set `false` to disable).
 - Override store path: `cron.store` in config.
 
+## Missed runs, sleep and restarts
+
+Cron runs inside the Gateway process. Nothing wakes a sleeping or powered-off
+device, so **a job only runs while the device is on and the Gateway is
+running**. The app's window does not need to be open. What happens to a slot
+that passes while the Gateway cannot run it:
+
+| Situation                                         | What happens                                                                                                                                                |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Device asleep through the slot (Gateway frozen)   | When the device wakes, the scheduler's next tick (within a minute) finds the slot due and applies the job's `catchUp` policy.                               |
+| Gateway stopped or device off through the slot    | On start, the Gateway applies the `catchUp` policy to the most recent missed slot.                                                                          |
+| Several slots missed (e.g. three mornings)        | **One** run, for the most recent slot. Older slots are not replayed one by one.                                                                             |
+| Gateway crashed mid-run                           | The interrupted run is not replayed on start; the job waits for its next slot.                                                                              |
+| Job paused (`enabled: false`) through the slot    | Nothing. Slots that fell while paused are declined, not missed: resuming, or restarting after resuming, does not replay them.                               |
+| Clock stepped backwards after a run (NTP on wake) | The slot that just ran is not run again.                                                                                                                    |
+| DST change                                        | `cron` schedules with `tz` follow wall-clock time: 07:00 stays 07:00. A time skipped by spring-forward runs once, an hour later; a repeated time runs once. |
+
+### `catchUp` policy
+
+```json
+{ "catchUp": { "mode": "latest", "maxLateMs": 10800000 } }
+```
+
+- `{ "mode": "latest" }` (the default when `catchUp` is absent): run once for the
+  most recent missed slot, however late.
+- `{ "mode": "latest", "maxLateMs": N }`: the same, but a slot more than `N` ms
+  late is recorded as `skipped` instead of run. Minimum `120000` (2 minutes).
+  A morning briefing that would start after lunch is stale; this is how you say so.
+- `{ "mode": "skip" }`: run only on time. A slot more than 2 minutes late is
+  recorded as `skipped`.
+
+A skipped slot is still a run-log entry, with `status: "skipped"` and an
+`error` that says why (`missed: the 2026-11-24T12:00:00.000Z run would have
+started 7h late; catch-up allows 3h`), so a missed run is visible rather than
+absent. A forced manual run (`cron.run` with `mode: "force"`) ignores `catchUp`.
+Patch with `"catchUp": null` to return to the default.
+
+## Token budget
+
+```json
+{ "budget": { "maxTokens": 100000, "windowMs": 86400000 } }
+```
+
+A budget caps what an isolated agent job may spend per window (default 24 hours,
+minimum 1 hour; the window starts at the first run after the previous one elapsed).
+
+**What a run is charged.** The input plus output tokens of every model call the run
+made: every turn of a tool loop, every retry and compaction retry, and every
+fallback model tried, including one that failed. The figure comes from the agent
+runtime's own usage accumulator, which reports after each attempt, so a run that
+later throws or times out is still charged what it spent. Cache reads and writes
+are not counted. This is not the `usage.total_tokens` in the run log, which is the
+session's context size and excludes output.
+
+**When a run may start.** Before a run starts, the window's charge is compared with
+`maxTokens`. At or over the cap the run is recorded as `skipped` with
+`budget: 104200 of 100000 tokens used in this window; the next window opens at …`.
+The cap gates the start of a run: the run that crosses it finishes. It applies to
+forced manual runs too, because an agent can call `cron.run`.
+
+**It fails closed.**
+
+- A run that was not skipped but reported no usage is charged the whole cap, and
+  the next refusal says so (`budget: the run at … reported no usage, so the whole
+cap of … tokens was charged for it`). This includes a run that fails before any
+  model call (a configuration error): the job is locked out until the window
+  reopens, or until the owner changes the budget.
+- A budgeted run that times out is aborted, and the scheduler waits up to 15 seconds
+  for it to stop and report what it spent before recording the timeout.
+- A budgeted job refuses to run on a CLI-backed provider, which reports no usage:
+  the run is recorded as `skipped` with
+  `refused: provider "…" is CLI-backed; the job has a token budget …`.
+
+**Who can change it.** Only the owner, with `bot cron edit <id> --max-tokens <n>`,
+`--budget-window <duration>` or `--no-budget`, or the gateway `cron.update` RPC. The
+agent's `cron` tool refuses to change `budget`, `state` or `payload.memoryScope`.
+The counters (`budgetTokensUsed`, `budgetWindowStartMs`, `budgetUnmeteredAtMs`) and
+the scheduler's `lastSlotAtMs` and `resumedAtMs` are server-owned: `cron.update`
+rejects them in `patch.state`, and the service drops them if an in-process caller
+passes them.
+
+The cap is per job. An owner-session agent with the `cron` tool can still remove a
+capped job and add an uncapped copy, as it always could create jobs. Isolated cron
+runs cannot reach the tool, so a runaway cron run cannot do this.
+
+`budget` is rejected on main-session jobs, which are not metered. It counts tokens,
+not money; billing for paid models is unchanged and separate.
+
+## Sources and actions
+
+Each finished isolated run's run-log entry lists the tool calls the run made, as
+the agent runtime recorded them (tool name plus its one-line description of the
+arguments). They are measured from the tool calls, not taken from the model's
+text, and they include every attempt of the run, retries too.
+
+- `sources`: calls to read-only tools (`read`, `ls`, `find`, `grep`, `glob`,
+  `memory_search`, `memory_get`, `web_search`, `web_fetch`, `sessions_list`,
+  `sessions_history`, `session_status`, `agents_list`, `image`, `pdf`). What the
+  result was built from.
+- `actions`: every other call (`exec`, `write`, `edit`, `message`, `browser`,
+  `cron`, any plugin tool). An unknown tool is an action, never a source.
+
+Exact repeats are collapsed; at most 50 of each are kept. Runs on CLI-backed
+providers report neither.
+
+An illustrative entry (not captured output):
+
+```json
+{
+  "status": "ok",
+  "summary": "…",
+  "sources": [{ "tool": "read", "detail": "~/.bot/workspace/memory/2026-11-24.md" }],
+  "actions": [{ "tool": "write", "detail": "notes/briefing.md" }]
+}
+```
+
+## Long-term memory scope
+
+```json
+{ "payload": { "kind": "agentTurn", "message": "…", "memoryScope": "local-only" } }
+```
+
+With `memoryScope: "local-only"` the run may reach long-term memory (`MEMORY.md`,
+and `memory_search` / `memory_get`, whose index includes it) only when **both**
+hold:
+
+- the result is not delivered anywhere (`delivery.mode: "none"`), and
+- the endpoint the run's transport will actually connect to is a loopback
+  address (such as Ollama on `127.0.0.1:11434`). This checks the endpoint, not
+  where the model is hosted: a local proxy to a hosted model passes it.
+
+  The endpoint is the transport's, not `model.baseUrl`:
+  - OpenAI Responses with a stored OpenAI key uses the Responses WebSocket, which
+    connects to `wss://api.openai.com`, so it counts as remote even when
+    `baseUrl` is a local proxy (that is the existing transport choice, unchanged).
+  - Native Ollama connects to the provider's configured `baseUrl` when there is one.
+  - Azure OpenAI and Bedrock may connect somewhere other than `baseUrl`
+    (environment settings, regional endpoints), so they count as remote.
+
+**Fallback models.** Every model a run falls back to continues the same
+transcript. Once a model in the run has had long-term memory, a fallback whose
+endpoint is not loopback is refused before any model call. The fallback loop moves
+on to the next candidate, and the refusal is recorded in the run log as
+`refusedFallbacks` (`"provider/model: refused: endpoint … is not a loopback
+address, …"`). If no candidate is left, the run errors with that reason. A fallback
+before any model had memory is gated like the first one.
+
+**What it does not cover.** A run that is granted long-term memory keeps all its
+other tools: `web_fetch`, `exec`, the browser and so on. The scope limits what
+reaches the run's own model endpoint; it does not stop the run sending data
+elsewhere. In particular, `MEMORY.md` content can still reach other model
+endpoints: the `image` tool's image model, a sub-agent's model (`sessions_spawn`),
+a search provider behind `web_search` (for example Perplexity), and the embedding
+provider that indexes memory for `memory_search`.
+
+Otherwise the agent runtime gives the run exactly one tool: `read`, confined to the
+workspace and refusing `MEMORY.md` / `memory.md` by file identity (a symlink or
+hard link to it is refused too). It is an allowlist, because `exec`, `grep`,
+session history and plugin tools are all other ways to the same bytes. Isolated
+cron sessions already leave `MEMORY.md` out of their bootstrap context. A
+CLI-backed provider runs its own tools, so a `local-only` job refuses it.
+
+**Changing it.** Only the owner, through the `cron.update` RPC:
+`{ "payload": { "kind": "agentTurn", "memoryScope": "local-only" } }` sets it and
+`"memoryScope": null` clears it. The agent's `cron` tool refuses both. A patch that
+changes `payload.kind` away from `agentTurn` is refused while a scope is set,
+rather than dropping it; clear the scope first.
+
+## Morning briefing starter
+
+```bash
+bot cron briefing --at 07:00 --tz America/New_York --model ollama/llama3.2
+```
+
+Creates an ordinary isolated cron job (it is not a second scheduler) that:
+
+- runs at the given local time, daily or `--weekdays`, with `staggerMs: 0`;
+- reads the workspace's daily notes, `USER.md` and `HEARTBEAT.md`, plus any email
+  or calendar tool the agent already has. **No account is required**; without
+  one, those sections are skipped and the briefing says so;
+- carries `memoryScope: "local-only"`, so `MEMORY.md` and memory search are used
+  only when the model endpoint's base URL is loopback and the result is not sent;
+- sends the result nowhere (`delivery.mode: "none"`). It is in the run log and the
+  job's session;
+- skips a briefing that would start more than 3 hours late (`--max-late`);
+- is capped at 100,000 tokens per 24 hours (`--max-tokens`, or `--no-budget`).
+
+**Where the model call goes.** To the agent's configured provider, or to `--model`.
+The starter does not choose one. With the default provider (`hanzo`, a remote API)
+the notes it reads are sent to that API, and long-term memory is withheld. For the
+briefing to run on this machine, pass a local provider such as
+`--model ollama/<model>`.
+
+`--announce --channel <channel> --to <dest>` also sends it to a chat; long-term
+memory is then never reachable.
+
+An isolated run whose delivery is `none` or `announce` has no `message` tool, so it
+cannot send on its own (a `webhook` job keeps it). Commands still go through
+[exec approvals](/tools/exec-approvals).
+
 ## Retry policy
 
 When a job fails, HanzoBot classifies errors as **transient** (retryable) or **permanent** (disable immediately).

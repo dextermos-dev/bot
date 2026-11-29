@@ -7,6 +7,7 @@ import type {
   CronJobPatch,
   CronMessageChannel,
   CronRunOutcome,
+  CronRunSource,
   CronRunStatus,
   CronRunTelemetry,
   CronStoreFile,
@@ -26,6 +27,9 @@ export type CronEvent = {
   sessionId?: string;
   sessionKey?: string;
   nextRunAtMs?: number;
+  sources?: CronRunSource[];
+  actions?: CronRunSource[];
+  refusedFallbacks?: string[];
 } & CronRunTelemetry;
 
 export type Logger = {
@@ -72,6 +76,11 @@ export type CronServiceDeps = {
     job: CronJob;
     message: string;
     abortSignal?: AbortSignal;
+    /**
+     * Called with the run's accumulated usage (input and output tokens over
+     * every model call so far). The scheduler meters budgeted runs with it.
+     */
+    onUsage?: (usage: { input: number; output: number }) => void;
   }) => Promise<
     {
       summary?: string;

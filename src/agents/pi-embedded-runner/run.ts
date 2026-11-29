@@ -64,7 +64,7 @@ import {
   truncateOversizedToolResultsInSession,
   sessionLikelyHasOversizedToolResults,
 } from "./tool-result-truncation.js";
-import type { EmbeddedPiAgentMeta, EmbeddedPiRunResult } from "./types.js";
+import type { EmbeddedPiAgentMeta, EmbeddedPiRunResult, EmbeddedRunUsageTotals } from "./types.js";
 import { describeUnknownError } from "./utils.js";
 
 type ApiKeyInfo = ResolvedProviderAuth;
@@ -192,6 +192,17 @@ const toNormalizedUsage = (usage: UsageAccumulator) => {
   };
 };
 
+const hasRunUsage = (usage: UsageAccumulator) =>
+  usage.input > 0 || usage.output > 0 || usage.cacheRead > 0 || usage.cacheWrite > 0;
+
+/** The accumulator's sums, unlike toNormalizedUsage, which reports the last call's prompt. */
+const toRunUsageTotals = (usage: UsageAccumulator): EmbeddedRunUsageTotals => ({
+  input: usage.input,
+  output: usage.output,
+  cacheRead: usage.cacheRead,
+  cacheWrite: usage.cacheWrite,
+});
+
 function resolveActiveErrorContext(params: {
   lastAssistant: { provider?: string; model?: string } | undefined;
   provider: string;
@@ -235,6 +246,9 @@ function buildErrorAgentMeta(params: {
     model: params.model,
     // Only include usage fields when we have actual data from prior API calls.
     ...(usage ? { usage } : {}),
+    ...(hasRunUsage(params.usageAccumulator)
+      ? { runUsage: toRunUsageTotals(params.usageAccumulator) }
+      : {}),
     ...(lastCallUsage ? { lastCallUsage } : {}),
     ...(promptTokens ? { promptTokens } : {}),
   };
@@ -764,6 +778,10 @@ export async function runEmbeddedPiAgent(
         params.bootstrapPromptWarningSignaturesSeen ??
         (params.bootstrapPromptWarningSignature ? [params.bootstrapPromptWarningSignature] : []);
       const usageAccumulator = createUsageAccumulator();
+      // Tool calls from every attempt, not only the last: a retry or a
+      // compaction retry starts a new attempt, and the calls the earlier one
+      // made are still part of what the result was built from.
+      const runToolMetas: Array<{ toolName: string; meta?: string }> = [];
       let lastRunPromptUsage: ReturnType<typeof normalizeUsage> | undefined;
       let autoCompactionCount = 0;
       let runLoopIterations = 0;
@@ -864,6 +882,10 @@ export async function runEmbeddedPiAgent(
             prompt,
             images: params.images,
             disableTools: params.disableTools,
+            disableMessageTool: params.disableMessageTool,
+            requireExplicitMessageTarget: params.requireExplicitMessageTarget,
+            longTermMemoryAccess: params.longTermMemoryAccess,
+            onLongTermMemoryGate: params.onLongTermMemoryGate,
             provider,
             modelId,
             model,
@@ -922,9 +944,11 @@ export async function runEmbeddedPiAgent(
                   ]),
                 )
               : bootstrapPromptWarningSignaturesSeen);
-          const lastAssistantUsage = normalizeUsage(lastAssistant?.usage as UsageLike);
+          const lastAssistantUsage = normalizeUsage(lastAssistant?.usage);
           const attemptUsage = attempt.attemptUsage ?? lastAssistantUsage;
           mergeUsageIntoAccumulator(usageAccumulator, attemptUsage);
+          runToolMetas.push(...(attempt.toolMetas ?? []));
+          params.onUsage?.(toRunUsageTotals(usageAccumulator));
           // Keep prompt size from the latest model call so session totalTokens
           // reflects current context usage, not accumulated tool-loop usage.
           lastRunPromptUsage = lastAssistantUsage ?? attemptUsage;
@@ -1378,7 +1402,7 @@ export async function runEmbeddedPiAgent(
           // across all calls (tool-use loops, compaction retries), which
           // overstates the actual context size. `lastCallUsage` reflects only
           // the final call, giving an accurate snapshot of current context.
-          const lastCallUsage = normalizeUsage(lastAssistant?.usage as UsageLike);
+          const lastCallUsage = normalizeUsage(lastAssistant?.usage);
           const promptTokens = derivePromptTokens(lastRunPromptUsage);
           const agentMeta: EmbeddedPiAgentMeta = {
             sessionId: sessionIdUsed,
@@ -1388,6 +1412,9 @@ export async function runEmbeddedPiAgent(
             lastCallUsage: lastCallUsage ?? undefined,
             promptTokens,
             compactionCount: autoCompactionCount > 0 ? autoCompactionCount : undefined,
+            ...(hasRunUsage(usageAccumulator)
+              ? { runUsage: toRunUsageTotals(usageAccumulator) }
+              : {}),
           };
 
           const payloads = buildEmbeddedRunPayloads({
@@ -1431,6 +1458,7 @@ export async function runEmbeddedPiAgent(
               messagingToolSentMediaUrls: attempt.messagingToolSentMediaUrls,
               messagingToolSentTargets: attempt.messagingToolSentTargets,
               successfulCronAdds: attempt.successfulCronAdds,
+              toolMetas: runToolMetas,
             };
           }
 
@@ -1460,9 +1488,7 @@ export async function runEmbeddedPiAgent(
               // Handle client tool calls (OpenResponses hosted tools)
               // Propagate the LLM stop reason so callers (lifecycle events,
               // ACP bridge) can distinguish end_turn from max_tokens.
-              stopReason: attempt.clientToolCall
-                ? "tool_calls"
-                : (lastAssistant?.stopReason as string | undefined),
+              stopReason: attempt.clientToolCall ? "tool_calls" : lastAssistant?.stopReason,
               pendingToolCalls: attempt.clientToolCall
                 ? [
                     {
@@ -1478,6 +1504,7 @@ export async function runEmbeddedPiAgent(
             messagingToolSentMediaUrls: attempt.messagingToolSentMediaUrls,
             messagingToolSentTargets: attempt.messagingToolSentTargets,
             successfulCronAdds: attempt.successfulCronAdds,
+            toolMetas: runToolMetas,
           };
         }
       } finally {

@@ -23,6 +23,10 @@ import {
   resolveHooksGmailModel,
   resolveThinkingDefault,
 } from "../../agents/model-selection.js";
+import {
+  LongTermMemoryEndpointRefusedError,
+  type LongTermMemoryAccess,
+} from "../../agents/pi-embedded-runner/run/long-term-memory-gate.js";
 import { runEmbeddedPiAgent } from "../../agents/pi-embedded.js";
 import {
   countActiveDescendantRuns,
@@ -54,7 +58,8 @@ import {
   isExternalHookSession,
 } from "../../security/external-content.js";
 import { resolveCronDeliveryPlan } from "../delivery.js";
-import type { CronJob, CronRunOutcome, CronRunTelemetry } from "../types.js";
+import { buildCronRunToolCalls } from "../run-policy.js";
+import type { CronJob, CronRunOutcome, CronRunSource, CronRunTelemetry } from "../types.js";
 import {
   dispatchCronDelivery,
   matchesMessagingToolDeliveryTarget,
@@ -94,6 +99,40 @@ export type RunCronAgentTurnResult = {
 } & CronRunOutcome &
   CronRunTelemetry;
 
+/**
+ * Why a job cannot run on a CLI-backed provider, or undefined when it can.
+ * Returned as a function of the provider id so the message names it.
+ */
+export function resolveCliProviderRefusal(
+  job: CronJob,
+): ((provider: string) => string) | undefined {
+  const reasons: string[] = [];
+  if (job.budget) {
+    reasons.push("the job has a token budget and a CLI-backed provider reports no usage");
+  }
+  if (job.payload.kind === "agentTurn" && job.payload.memoryScope === "local-only") {
+    reasons.push(
+      'the job has memoryScope "local-only" and a CLI-backed provider runs its own tools, which cannot be restricted',
+    );
+  }
+  if (reasons.length === 0) {
+    return undefined;
+  }
+  return (provider) => `refused: provider "${provider}" is CLI-backed; ${reasons.join("; ")}`;
+}
+
+/** Map a job's memory scope and delivery to the agent runtime's memory gate. */
+export function resolveCronLongTermMemoryAccess(params: {
+  memoryScope?: string;
+  deliveryMode: string;
+}): LongTermMemoryAccess | undefined {
+  if (params.memoryScope !== "local-only") {
+    return undefined;
+  }
+  // Delivered anywhere: the result leaves the device, so memory never enters it.
+  return params.deliveryMode === "none" ? "local-model-only" : "none";
+}
+
 export async function runCronIsolatedAgentTurn(params: {
   cfg: BotConfig;
   deps: CliDeps;
@@ -104,6 +143,11 @@ export async function runCronIsolatedAgentTurn(params: {
   sessionKey: string;
   agentId?: string;
   lane?: string;
+  /**
+   * Called with the run's accumulated input/output tokens across every model
+   * call of every model tried (fallbacks included), each time it grows.
+   */
+  onUsage?: (usage: { input: number; output: number }) => void;
 }): Promise<RunCronAgentTurnResult> {
   const abortSignal = params.abortSignal ?? params.signal;
   const isAborted = () => abortSignal?.aborted === true;
@@ -268,10 +312,16 @@ export async function runCronIsolatedAgentTurn(params: {
       }
     });
   };
+  // Tool calls the agent runtime recorded for the run, once it has run.
+  let runToolCalls: { sources?: CronRunSource[]; actions?: CronRunSource[] } = {};
+  // Fallback models refused because an earlier model had long-term memory.
+  const refusedFallbacks: string[] = [];
   const withRunSession = (
     result: Omit<RunCronAgentTurnResult, "sessionId" | "sessionKey">,
   ): RunCronAgentTurnResult => ({
     ...result,
+    ...runToolCalls,
+    ...(refusedFallbacks.length > 0 ? { refusedFallbacks: [...refusedFallbacks] } : {}),
     sessionId: runSessionId,
     sessionKey: runSessionKey,
   });
@@ -435,6 +485,33 @@ export async function runCronIsolatedAgentTurn(params: {
   });
   const authProfileIdSource = cronSession.sessionEntry.authProfileOverrideSource;
 
+  // Refuse before any model call what cannot be enforced: a CLI-backed
+  // provider reports no token usage (so a budget could not be metered) and
+  // runs its own tools (so long-term memory could not be withheld).
+  const cliRefusal = resolveCliProviderRefusal(params.job);
+  if (cliRefusal && isCliProvider(provider, cfgWithAgentDefaults)) {
+    logWarn(`[cron:${params.job.id}] ${cliRefusal(provider)}`);
+    return withRunSession({ status: "skipped", error: cliRefusal(provider) });
+  }
+  const longTermMemoryAccess = resolveCronLongTermMemoryAccess({
+    memoryScope: agentPayload?.memoryScope,
+    deliveryMode: deliveryPlan.mode,
+  });
+  // Set once any model in this run was given long-term memory.
+  let longTermMemoryReached = false;
+  // Usage per model invocation (each fallback candidate, each prompt retry);
+  // the run's spend is their sum.
+  const invocationUsage: Array<{ input: number; output: number }> = [];
+  const reportUsage = () => {
+    let input = 0;
+    let output = 0;
+    for (const entry of invocationUsage) {
+      input += entry.input;
+      output += entry.output;
+    }
+    params.onUsage?.({ input, output });
+  };
+
   let runResult: Awaited<ReturnType<typeof runEmbeddedPiAgent>> | undefined;
   let fallbackProvider = provider;
   let fallbackModel = model;
@@ -475,6 +552,9 @@ export async function runCronIsolatedAgentTurn(params: {
           const bootstrapPromptWarningSignature =
             bootstrapPromptWarningSignaturesSeen[bootstrapPromptWarningSignaturesSeen.length - 1];
           if (isCliProvider(providerOverride, cfgWithAgentDefaults)) {
+            if (cliRefusal) {
+              throw new Error(cliRefusal(providerOverride));
+            }
             // Fresh isolated cron sessions must not reuse a stored CLI session ID.
             // Passing an existing ID activates the resume watchdog profile
             // (noOutputTimeoutRatio 0.3, maxMs 180 s) instead of the fresh profile
@@ -505,40 +585,70 @@ export async function runCronIsolatedAgentTurn(params: {
             );
             return result;
           }
-          const result = await runEmbeddedPiAgent({
-            sessionId: cronSession.sessionEntry.sessionId,
-            sessionKey: agentSessionKey,
-            agentId,
-            trigger: "cron",
-            messageChannel,
-            agentAccountId: resolvedDelivery.accountId,
-            sessionFile,
-            agentDir,
-            workspaceDir,
-            config: cfgWithAgentDefaults,
-            skillsSnapshot,
-            prompt: promptText,
-            lane: params.lane ?? "cron",
-            provider: providerOverride,
-            model: modelOverride,
-            authProfileId,
-            authProfileIdSource,
-            thinkLevel,
-            verboseLevel: resolvedVerboseLevel,
-            timeoutMs,
-            bootstrapContextMode: agentPayload?.lightContext ? "lightweight" : undefined,
-            bootstrapContextRunKind: "cron",
-            runId: cronSession.sessionEntry.sessionId,
-            // Only enforce an explicit message target when the cron delivery target
-            // was successfully resolved. When resolution fails the agent should not
-            // be blocked by a target it cannot satisfy (#27898).
-            requireExplicitMessageTarget: deliveryRequested && resolvedDelivery.ok,
-            disableMessageTool: deliveryRequested || deliveryPlan.mode === "none",
-            allowRateLimitCooldownProbe: runOptions?.allowRateLimitCooldownProbe,
-            abortSignal,
-            bootstrapPromptWarningSignaturesSeen,
-            bootstrapPromptWarningSignature,
-          });
+          const usageSlot = invocationUsage.push({ input: 0, output: 0 }) - 1;
+          // Every candidate shares one transcript. Once a model in this run
+          // has had long-term memory, a later one must itself pass the gate
+          // or it would receive what was read as history; the runtime
+          // refuses it before any model call and the fallback loop moves on.
+          const candidateMemoryAccess =
+            longTermMemoryAccess === "local-model-only" && longTermMemoryReached
+              ? "local-model-required"
+              : longTermMemoryAccess;
+          let result: Awaited<ReturnType<typeof runEmbeddedPiAgent>>;
+          try {
+            result = await runEmbeddedPiAgent({
+              sessionId: cronSession.sessionEntry.sessionId,
+              sessionKey: agentSessionKey,
+              agentId,
+              trigger: "cron",
+              longTermMemoryAccess: candidateMemoryAccess,
+              onLongTermMemoryGate: ({ granted }) => {
+                if (granted && longTermMemoryAccess === "local-model-only") {
+                  longTermMemoryReached = true;
+                }
+              },
+              onUsage: (usage) => {
+                invocationUsage[usageSlot] = { input: usage.input, output: usage.output };
+                reportUsage();
+              },
+              messageChannel,
+              agentAccountId: resolvedDelivery.accountId,
+              sessionFile,
+              agentDir,
+              workspaceDir,
+              config: cfgWithAgentDefaults,
+              skillsSnapshot,
+              prompt: promptText,
+              lane: params.lane ?? "cron",
+              provider: providerOverride,
+              model: modelOverride,
+              authProfileId,
+              authProfileIdSource,
+              thinkLevel,
+              verboseLevel: resolvedVerboseLevel,
+              timeoutMs,
+              bootstrapContextMode: agentPayload?.lightContext ? "lightweight" : undefined,
+              bootstrapContextRunKind: "cron",
+              runId: cronSession.sessionEntry.sessionId,
+              // Only enforce an explicit message target when the cron delivery target
+              // was successfully resolved. When resolution fails the agent should not
+              // be blocked by a target it cannot satisfy (#27898).
+              requireExplicitMessageTarget: deliveryRequested && resolvedDelivery.ok,
+              disableMessageTool: deliveryRequested || deliveryPlan.mode === "none",
+              allowRateLimitCooldownProbe: runOptions?.allowRateLimitCooldownProbe,
+              abortSignal,
+              bootstrapPromptWarningSignaturesSeen,
+              bootstrapPromptWarningSignature,
+            });
+          } catch (err) {
+            if (err instanceof LongTermMemoryEndpointRefusedError) {
+              refusedFallbacks.push(`${providerOverride}/${modelOverride}: ${err.message}`);
+              logWarn(
+                `[cron:${params.job.id}] fallback ${providerOverride}/${modelOverride} ${err.message}`,
+              );
+            }
+            throw err;
+          }
           bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
             result.meta?.systemPromptReport,
           );
@@ -607,6 +717,7 @@ export async function runCronIsolatedAgentTurn(params: {
     return withRunSession({ status: "error", error: "cron isolated run returned no result" });
   }
   const finalRunResult = runResult;
+  runToolCalls = buildCronRunToolCalls(finalRunResult.toolMetas);
   const payloads = finalRunResult.payloads ?? [];
 
   // Update token+model fields in the session store.

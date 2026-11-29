@@ -163,21 +163,75 @@ export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): n
   if (!expr) {
     return undefined;
   }
-  const cron = resolveCachedCron(expr, resolveCronTimezone(schedule.tz));
-  const previousRuns = cron.previousRuns(1, new Date(nowMs));
-  const previous = previousRuns[0];
-  if (!previous) {
-    return undefined;
+  // The previous slot is derived from forward scheduling rather than croner's
+  // previousRuns(): previousRuns() is wrong around DST transitions in every
+  // zone measured (New York, London, Sydney). After a fall-back it returns the
+  // day-before slot, and after a spring-forward it returns nothing. Restart
+  // catch-up compares this value with the last run, so a wrong answer drops a
+  // missed run. Defining "previous" as the latest slot the forward schedule
+  // would have fired before `nowMs` also means the two can never disagree
+  // about which wall-clock times exist (a repeated fall-back hour fires once).
+  const normalized: CronSchedule = { ...schedule, expr };
+
+  // Fast path: croner's answer is right away from DST days, so use it as a
+  // hint and accept it only when forward scheduling confirms it. A slot the
+  // forward schedule fires, whose own next slot is at or after `nowMs`, is by
+  // construction the latest slot before `nowMs`. Two forward lookups instead
+  // of a search; anything that fails the check falls through to the search.
+  let hint: number | undefined;
+  try {
+    hint = resolveCachedCron(expr, resolveCronTimezone(schedule.tz))
+      .previousRuns(1, new Date(nowMs))
+      ?.at(0)
+      ?.getTime();
+  } catch {
+    // Only a hint; the search below does not need it.
+    hint = undefined;
   }
-  const previousMs = previous.getTime();
-  if (!Number.isFinite(previousMs)) {
-    return undefined;
+  if (typeof hint === "number" && Number.isFinite(hint) && hint < nowMs) {
+    const isForwardSlot = computeNextRunAtMs(normalized, hint - 1) === hint;
+    const after = computeNextRunAtMs(normalized, hint);
+    if (isForwardSlot && (after === undefined || after >= nowMs)) {
+      return hint;
+    }
   }
-  if (previousMs >= nowMs) {
-    return undefined;
+
+  for (
+    let lookbackMs = PREVIOUS_RUN_LOOKBACK_START_MS;
+    lookbackMs <= PREVIOUS_RUN_LOOKBACK_MAX_MS;
+    lookbackMs *= 2
+  ) {
+    let cursorMs = nowMs - lookbackMs - 1;
+    let previousMs: number | undefined;
+    for (let step = 0; step < PREVIOUS_RUN_MAX_STEPS; step += 1) {
+      const next = computeNextRunAtMs(normalized, cursorMs);
+      if (next === undefined || next >= nowMs || next <= cursorMs) {
+        break;
+      }
+      previousMs = next;
+      cursorMs = next;
+    }
+    if (previousMs !== undefined) {
+      return previousMs;
+    }
   }
-  return previousMs;
+  return undefined;
 }
+
+/** First look-back window for previous-run lookup; doubled until a slot is found. */
+const PREVIOUS_RUN_LOOKBACK_START_MS = 1_000;
+/**
+ * Longest look-back: Feb 29 schedules can go eight years without a slot
+ * (2096 -> 2104), so the search covers nine years before giving up.
+ */
+const PREVIOUS_RUN_LOOKBACK_MAX_MS = 9 * 366 * 24 * 60 * 60 * 1000;
+/**
+ * Upper bound on forward steps inside one look-back window. Doubling stops at
+ * the first window that holds any slot, so for every schedule this repo runs
+ * the window holds a handful of slots; the bound only stops a pathological
+ * every-second expression from spinning.
+ */
+const PREVIOUS_RUN_MAX_STEPS = 100_000;
 
 export function clearCronScheduleCacheForTest(): void {
   cronEvalCache.clear();

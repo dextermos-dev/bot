@@ -1,8 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { CronConfig } from "../config/types.cron.js";
-import type { CronDeliveryStatus, CronRunStatus, CronRunTelemetry } from "./types.js";
 import { parseByteSize } from "../cli/parse-bytes.js";
+import type { CronConfig } from "../config/types.cron.js";
+import type {
+  CronDeliveryStatus,
+  CronRunSource,
+  CronRunStatus,
+  CronRunTelemetry,
+} from "./types.js";
 
 export type CronRunLogEntry = {
   ts: number;
@@ -19,7 +24,33 @@ export type CronRunLogEntry = {
   runAtMs?: number;
   durationMs?: number;
   nextRunAtMs?: number;
+  /** Read-only tool calls the run made, measured by the agent runtime. */
+  sources?: CronRunSource[];
+  /** Every other tool call the run made (writes, sends, exec, plugin tools). */
+  actions?: CronRunSource[];
+  /** Fallback models the run refused, with the reason. */
+  refusedFallbacks?: string[];
 } & CronRunTelemetry;
+
+function parseRunSources(value: unknown): CronRunSource[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const sources: CronRunSource[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    const tool = typeof record.tool === "string" ? record.tool.trim() : "";
+    if (!tool) {
+      continue;
+    }
+    const detail = typeof record.detail === "string" ? record.detail.trim() : "";
+    sources.push(detail ? { tool, detail } : { tool });
+  }
+  return sources.length > 0 ? sources : undefined;
+}
 
 export type CronRunLogSortDir = "asc" | "desc";
 export type CronRunLogStatusFilter = "all" | "ok" | "error" | "skipped";
@@ -316,6 +347,22 @@ function parseAllRunLogEntries(raw: string, opts?: { jobId?: string }): CronRunL
       }
       if (typeof obj.sessionKey === "string" && obj.sessionKey.trim().length > 0) {
         entry.sessionKey = obj.sessionKey;
+      }
+      const sources = parseRunSources(obj.sources);
+      if (sources) {
+        entry.sources = sources;
+      }
+      const actions = parseRunSources(obj.actions);
+      if (actions) {
+        entry.actions = actions;
+      }
+      if (Array.isArray(obj.refusedFallbacks)) {
+        const refused = obj.refusedFallbacks.filter(
+          (item): item is string => typeof item === "string" && item.trim().length > 0,
+        );
+        if (refused.length > 0) {
+          entry.refusedFallbacks = refused;
+        }
       }
       parsed.push(entry);
     } catch {

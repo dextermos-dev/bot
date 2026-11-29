@@ -4,6 +4,7 @@ import type { HeartbeatRunResult } from "../../infra/heartbeat-wake.js";
 import { DEFAULT_AGENT_ID } from "../../routing/session-key.js";
 import { resolveCronDeliveryPlan } from "../delivery.js";
 import { shouldEnqueueCronMainSummary } from "../heartbeat-policy.js";
+import { meterRunTokens, recordBudgetUsage, resolveRunSkipReason } from "../run-policy.js";
 import { sweepCronRunSessions } from "../session-reaper.js";
 import type {
   CronDeliveryStatus,
@@ -24,7 +25,7 @@ import {
 import { locked } from "./locked.js";
 import type { CronEvent, CronServiceState } from "./state.js";
 import { ensureLoaded, persist } from "./store.js";
-import { DEFAULT_JOB_TIMEOUT_MS, resolveCronJobTimeoutMs } from "./timeout-policy.js";
+import { resolveCronJobTimeoutMs } from "./timeout-policy.js";
 
 export { DEFAULT_JOB_TIMEOUT_MS } from "./timeout-policy.js";
 
@@ -48,32 +49,113 @@ type TimedCronRunOutcome = CronRunOutcome &
     deliveryAttempted?: boolean;
     startedAt: number;
     endedAt: number;
+    /** The scheduled slot this run answered; absent for a forced manual run. */
+    slotAtMs?: number;
+    meteredTokens?: number;
   };
+
+type CoreRunOutcome = Awaited<ReturnType<typeof executeJobCore>>;
+
+/**
+ * What a run has been observed to spend so far. The agent runtime reports its
+ * accumulated usage after every attempt, so this holds the spend of a run that
+ * later throws or times out, whose result never arrives.
+ */
+export type CronRunMeter = { tokens?: number };
+
+/**
+ * After a budgeted run times out it is aborted; this is how long the
+ * scheduler waits for it to stop and report the usage it spent before the
+ * timeout is recorded. Unbudgeted jobs do not wait.
+ */
+export const CRON_BUDGET_TIMEOUT_GRACE_MS = 15_000;
+
+/**
+ * Run a job unless its catch-up policy or budget says the run may not start;
+ * then the run is recorded as skipped with the reason, so it still reaches
+ * the run log instead of silently not happening. A budgeted run's observed
+ * spend is returned as `meteredTokens`, including when the run errored or
+ * timed out.
+ */
+export async function executeGatedJobCore(
+  state: CronServiceState,
+  job: CronJob,
+  opts: { slotAtMs?: number },
+): Promise<CoreRunOutcome & { meteredTokens?: number }> {
+  const skipReason = resolveRunSkipReason({
+    job,
+    nowMs: state.deps.nowMs(),
+    slotAtMs: opts.slotAtMs,
+  });
+  if (skipReason) {
+    state.deps.log.info(
+      { jobId: job.id, jobName: job.name, slotAtMs: opts.slotAtMs ?? null, reason: skipReason },
+      "cron: run not started",
+    );
+    return { status: "skipped", error: skipReason };
+  }
+  const meter: CronRunMeter = {};
+  try {
+    const result = await executeJobCoreWithTimeout(state, job, meter);
+    return { ...result, meteredTokens: meter.tokens };
+  } catch (err) {
+    if (!job.budget) {
+      throw err;
+    }
+    // A budgeted run that threw still spent what the meter saw; keep it.
+    const error = isAbortError(err) ? timeoutErrorMessage() : String(err);
+    state.deps.log.warn(
+      { jobId: job.id, jobName: job.name, meteredTokens: meter.tokens ?? null },
+      `cron: job failed: ${error}`,
+    );
+    return { status: "error", error, meteredTokens: meter.tokens };
+  }
+}
 
 export async function executeJobCoreWithTimeout(
   state: CronServiceState,
   job: CronJob,
+  meter?: CronRunMeter,
 ): Promise<Awaited<ReturnType<typeof executeJobCore>>> {
   const jobTimeoutMs = resolveCronJobTimeoutMs(job);
   if (typeof jobTimeoutMs !== "number") {
-    return await executeJobCore(state, job);
+    return await executeJobCore(state, job, undefined, meter);
   }
 
   const runAbortController = new AbortController();
   let timeoutId: NodeJS.Timeout | undefined;
+  let graceId: NodeJS.Timeout | undefined;
+  const corePromise = executeJobCore(state, job, runAbortController.signal, meter);
   try {
     return await Promise.race([
-      executeJobCore(state, job, runAbortController.signal),
+      corePromise,
       new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => {
           runAbortController.abort(timeoutErrorMessage());
-          reject(new Error(timeoutErrorMessage()));
+          if (!job.budget) {
+            reject(new Error(timeoutErrorMessage()));
+            return;
+          }
+          // Give the aborted run a bounded chance to stop and report what it
+          // spent, so a runaway run is charged instead of counted as zero.
+          void Promise.race([
+            corePromise.then(
+              () => undefined,
+              () => undefined,
+            ),
+            new Promise<void>((resolve) => {
+              graceId = setTimeout(resolve, CRON_BUDGET_TIMEOUT_GRACE_MS);
+            }),
+          ]).finally(() => reject(new Error(timeoutErrorMessage())));
         }, jobTimeoutMs);
       }),
     ]);
   } finally {
     if (timeoutId) {
       clearTimeout(timeoutId);
+    }
+    if (graceId) {
+      clearTimeout(graceId);
     }
   }
 }
@@ -161,7 +243,7 @@ function normalizeCronMessageChannel(input: unknown): CronMessageChannel | undef
     return undefined;
   }
   const channel = input.trim().toLowerCase();
-  return channel ? (channel as CronMessageChannel) : undefined;
+  return channel ? channel : undefined;
 }
 
 function normalizeTo(input: unknown): string | undefined {
@@ -286,6 +368,10 @@ export function applyJobResult(
     delivered?: boolean;
     startedAt: number;
     endedAt: number;
+    /** The scheduled slot this run answered; absent for a forced manual run. */
+    slotAtMs?: number;
+    /** Tokens the run was observed to spend (budgeted jobs). */
+    meteredTokens?: number;
   },
   opts?: {
     // Preserve recurring "every" anchors for manual force runs.
@@ -293,6 +379,29 @@ export function applyJobResult(
   },
 ): boolean {
   const prevLastRunAtMs = job.state.lastRunAtMs;
+  const slotAtMs =
+    typeof result.slotAtMs === "number" && Number.isFinite(result.slotAtMs)
+      ? result.slotAtMs
+      : undefined;
+  if (slotAtMs !== undefined) {
+    job.state.lastSlotAtMs = Math.max(job.state.lastSlotAtMs ?? slotAtMs, slotAtMs);
+  }
+  const charge = recordBudgetUsage(job, {
+    startedAt: result.startedAt,
+    status: result.status,
+    meteredTokens: result.meteredTokens,
+  });
+  if (charge.unmetered) {
+    state.deps.log.warn(
+      { jobId: job.id, jobName: job.name, maxTokens: job.budget?.maxTokens },
+      "cron: run reported no token usage; charging the whole budget (fail closed)",
+    );
+  }
+  // The next slot is computed from whichever is later: the run's end or the
+  // slot it answered. If the wall clock stepped backwards during the run
+  // (NTP correcting a laptop's clock on wake), endedAt is before the slot and
+  // the schedule would hand back the very slot that just ran.
+  const nextFromMs = Math.max(result.endedAt, job.state.lastSlotAtMs ?? result.endedAt);
   const computeNextWithPreservedLastRun = (nowMs: number) => {
     const saved = job.state.lastRunAtMs;
     job.state.lastRunAtMs = prevLastRunAtMs;
@@ -402,7 +511,7 @@ export function applyJobResult(
         normalNext =
           opts?.preserveSchedule && job.schedule.kind === "every"
             ? computeNextWithPreservedLastRun(result.endedAt)
-            : computeJobNextRunAtMs(job, result.endedAt);
+            : computeJobNextRunAtMs(job, nextFromMs);
       } catch (err) {
         // If the schedule expression/timezone throws (croner edge cases),
         // record the schedule error (auto-disables after repeated failures)
@@ -428,7 +537,7 @@ export function applyJobResult(
         naturalNext =
           opts?.preserveSchedule && job.schedule.kind === "every"
             ? computeNextWithPreservedLastRun(result.endedAt)
-            : computeJobNextRunAtMs(job, result.endedAt);
+            : computeJobNextRunAtMs(job, nextFromMs);
       } catch (err) {
         // If the schedule expression/timezone throws (croner edge cases),
         // record the schedule error (auto-disables after repeated failures)
@@ -475,6 +584,8 @@ function applyOutcomeToStoredJob(state: CronServiceState, result: TimedCronRunOu
     delivered: result.delivered,
     startedAt: result.startedAt,
     endedAt: result.endedAt,
+    slotAtMs: result.slotAtMs,
+    meteredTokens: result.meteredTokens,
   });
 
   emitJobFinished(state, job, result, result.startedAt);
@@ -590,31 +701,33 @@ export async function onTimer(state: CronServiceState) {
       }
 
       const now = state.deps.nowMs();
-      for (const job of due) {
+      for (const { job } of due) {
         job.state.runningAtMs = now;
         job.state.lastError = undefined;
       }
       await persist(state);
 
-      return due.map((j) => ({
-        id: j.id,
-        job: j,
+      return due.map(({ job, slotAtMs }) => ({
+        id: job.id,
+        job,
+        slotAtMs,
       }));
     });
 
     const runDueJob = async (params: {
       id: string;
       job: CronJob;
+      slotAtMs: number;
     }): Promise<TimedCronRunOutcome> => {
-      const { id, job } = params;
+      const { id, job, slotAtMs } = params;
       const startedAt = state.deps.nowMs();
       job.state.runningAtMs = startedAt;
       emit(state, { jobId: job.id, action: "started", runAtMs: startedAt });
       const jobTimeoutMs = resolveCronJobTimeoutMs(job);
 
       try {
-        const result = await executeJobCoreWithTimeout(state, job);
-        return { jobId: id, ...result, startedAt, endedAt: state.deps.nowMs() };
+        const result = await executeGatedJobCore(state, job, { slotAtMs });
+        return { jobId: id, ...result, startedAt, endedAt: state.deps.nowMs(), slotAtMs };
       } catch (err) {
         const errorText = isAbortError(err) ? timeoutErrorMessage() : String(err);
         state.deps.log.warn(
@@ -627,6 +740,7 @@ export async function onTimer(state: CronServiceState) {
           error: errorText,
           startedAt,
           endedAt: state.deps.nowMs(),
+          slotAtMs,
         };
       }
     };
@@ -712,25 +826,54 @@ export async function onTimer(state: CronServiceState) {
   }
 }
 
-function isRunnableJob(params: {
+type RunnableJob = { job: CronJob; slotAtMs: number };
+
+/**
+ * When a cron job is due, the slot its one run answers is the most recent one
+ * that has passed, not the oldest: after three days off, nextRunAtMs still
+ * names the first missed morning, but the run that happens now is today's,
+ * and the catch-up policy must measure today's lateness.
+ */
+function resolveLatestDueSlot(job: CronJob, dueAtMs: number, nowMs: number): number {
+  if (job.schedule.kind !== "cron") {
+    return dueAtMs;
+  }
+  let latest: number | undefined;
+  try {
+    // +1 so a slot exactly at nowMs counts as passed.
+    latest = computeJobPreviousRunAtMs(job, nowMs + 1);
+  } catch {
+    return dueAtMs;
+  }
+  return typeof latest === "number" && Number.isFinite(latest) && latest > dueAtMs
+    ? latest
+    : dueAtMs;
+}
+
+/**
+ * The scheduled slot a job should run for now, or null when it should not
+ * run. The slot is what the catch-up policy measures lateness from and what
+ * dedup records once it has been answered.
+ */
+function resolveRunnableSlot(params: {
   job: CronJob;
   nowMs: number;
   skipJobIds?: ReadonlySet<string>;
   skipAtIfAlreadyRan?: boolean;
   allowCronMissedRunByLastRun?: boolean;
-}): boolean {
+}): number | null {
   const { job, nowMs } = params;
   if (!job.state) {
     job.state = {};
   }
   if (!job.enabled) {
-    return false;
+    return null;
   }
   if (params.skipJobIds?.has(job.id)) {
-    return false;
+    return null;
   }
   if (typeof job.state.runningAtMs === "number") {
-    return false;
+    return null;
   }
   if (params.skipAtIfAlreadyRan && job.schedule.kind === "at" && job.state.lastStatus) {
     // One-shot with terminal status: skip unless it's a transient-error retry.
@@ -745,13 +888,13 @@ function isRunnableJob(params: {
       typeof lastRun === "number" &&
       nextRun > lastRun
     ) {
-      return nowMs >= nextRun;
+      return nowMs >= nextRun ? nextRun : null;
     }
-    return false;
+    return null;
   }
   const next = job.state.nextRunAtMs;
   if (typeof next === "number" && Number.isFinite(next) && nowMs >= next) {
-    return true;
+    return resolveLatestDueSlot(job, next, nowMs);
   }
   if (
     typeof next === "number" &&
@@ -761,26 +904,33 @@ function isRunnableJob(params: {
   ) {
     // Respect active retry backoff windows on restart, but allow missed-slot
     // replay once the backoff window has elapsed.
-    return false;
+    return null;
   }
   if (!params.allowCronMissedRunByLastRun || job.schedule.kind !== "cron") {
-    return false;
+    return null;
   }
   let previousRunAtMs: number | undefined;
   try {
     previousRunAtMs = computeJobPreviousRunAtMs(job, nowMs);
   } catch {
-    return false;
+    return null;
   }
   if (typeof previousRunAtMs !== "number" || !Number.isFinite(previousRunAtMs)) {
-    return false;
+    return null;
   }
   const lastRunAtMs = job.state.lastRunAtMs;
   if (typeof lastRunAtMs !== "number" || !Number.isFinite(lastRunAtMs)) {
     // Only replay a "missed slot" when there is concrete run history.
-    return false;
+    return null;
   }
-  return previousRunAtMs > lastRunAtMs;
+  // A slot is only missed if nothing answered it: not a run (or recorded
+  // skip) that started after it, and not a pause. A slot that fell while the
+  // job was disabled was declined, not missed.
+  const answeredThroughMs = Math.max(
+    lastRunAtMs,
+    job.state.resumedAtMs ?? Number.NEGATIVE_INFINITY,
+  );
+  return previousRunAtMs > answeredThroughMs ? previousRunAtMs : null;
 }
 
 function isErrorBackoffPending(job: CronJob, nowMs: number): boolean {
@@ -807,19 +957,24 @@ function collectRunnableJobs(
     skipAtIfAlreadyRan?: boolean;
     allowCronMissedRunByLastRun?: boolean;
   },
-): CronJob[] {
+): RunnableJob[] {
   if (!state.store) {
     return [];
   }
-  return state.store.jobs.filter((job) =>
-    isRunnableJob({
+  const runnable: RunnableJob[] = [];
+  for (const job of state.store.jobs) {
+    const slotAtMs = resolveRunnableSlot({
       job,
       nowMs,
       skipJobIds: opts?.skipJobIds,
       skipAtIfAlreadyRan: opts?.skipAtIfAlreadyRan,
       allowCronMissedRunByLastRun: opts?.allowCronMissedRunByLastRun,
-    }),
-  );
+    });
+    if (slotAtMs !== null) {
+      runnable.push({ job, slotAtMs });
+    }
+  }
+  return runnable;
 }
 
 export async function runMissedJobs(
@@ -829,7 +984,7 @@ export async function runMissedJobs(
   const startupCandidates = await locked(state, async () => {
     await ensureLoaded(state, { skipRecompute: true });
     if (!state.store) {
-      return [] as Array<{ jobId: string; job: CronJob }>;
+      return [] as Array<{ jobId: string; job: CronJob; slotAtMs: number }>;
     }
     const now = state.deps.nowMs();
     const skipJobIds = opts?.skipJobIds;
@@ -839,18 +994,18 @@ export async function runMissedJobs(
       allowCronMissedRunByLastRun: true,
     });
     if (missed.length === 0) {
-      return [] as Array<{ jobId: string; job: CronJob }>;
+      return [] as Array<{ jobId: string; job: CronJob; slotAtMs: number }>;
     }
     state.deps.log.info(
-      { count: missed.length, jobIds: missed.map((j) => j.id) },
+      { count: missed.length, jobIds: missed.map((entry) => entry.job.id) },
       "cron: running missed jobs after restart",
     );
-    for (const job of missed) {
+    for (const { job } of missed) {
       job.state.runningAtMs = now;
       job.state.lastError = undefined;
     }
     await persist(state);
-    return missed.map((job) => ({ jobId: job.id, job }));
+    return missed.map(({ job, slotAtMs }) => ({ jobId: job.id, job, slotAtMs }));
   });
 
   if (startupCandidates.length === 0) {
@@ -862,7 +1017,9 @@ export async function runMissedJobs(
     const startedAt = state.deps.nowMs();
     emit(state, { jobId: candidate.job.id, action: "started", runAtMs: startedAt });
     try {
-      const result = await executeJobCoreWithTimeout(state, candidate.job);
+      const result = await executeGatedJobCore(state, candidate.job, {
+        slotAtMs: candidate.slotAtMs,
+      });
       outcomes.push({
         jobId: candidate.jobId,
         status: result.status,
@@ -871,11 +1028,16 @@ export async function runMissedJobs(
         delivered: result.delivered,
         sessionId: result.sessionId,
         sessionKey: result.sessionKey,
+        sources: result.sources,
+        actions: result.actions,
+        refusedFallbacks: result.refusedFallbacks,
         model: result.model,
         provider: result.provider,
         usage: result.usage,
         startedAt,
         endedAt: state.deps.nowMs(),
+        slotAtMs: candidate.slotAtMs,
+        meteredTokens: result.meteredTokens,
       });
     } catch (err) {
       outcomes.push({
@@ -884,6 +1046,7 @@ export async function runMissedJobs(
         error: String(err),
         startedAt,
         endedAt: state.deps.nowMs(),
+        slotAtMs: candidate.slotAtMs,
       });
     }
   }
@@ -912,8 +1075,8 @@ export async function runDueJobs(state: CronServiceState) {
   }
   const now = state.deps.nowMs();
   const due = collectRunnableJobs(state, now);
-  for (const job of due) {
-    await executeJob(state, job, now, { forced: false });
+  for (const { job, slotAtMs } of due) {
+    await executeJob(state, job, now, { forced: false, slotAtMs });
   }
 }
 
@@ -921,6 +1084,7 @@ export async function executeJobCore(
   state: CronServiceState,
   job: CronJob,
   abortSignal?: AbortSignal,
+  meter?: CronRunMeter,
 ): Promise<
   CronRunOutcome & CronRunTelemetry & { delivered?: boolean; deliveryAttempted?: boolean }
 > {
@@ -1049,6 +1213,13 @@ export async function executeJobCore(
     job,
     message: job.payload.message,
     abortSignal,
+    ...(meter
+      ? {
+          onUsage: (usage: { input: number; output: number }) => {
+            meter.tokens = meterRunTokens(usage);
+          },
+        }
+      : {}),
   });
 
   if (abortSignal?.aborted) {
@@ -1103,6 +1274,9 @@ export async function executeJobCore(
     deliveryAttempted: res.deliveryAttempted,
     sessionId: res.sessionId,
     sessionKey: res.sessionKey,
+    sources: res.sources,
+    actions: res.actions,
+    refusedFallbacks: res.refusedFallbacks,
     model: res.model,
     provider: res.provider,
     usage: res.usage,
@@ -1117,7 +1291,7 @@ export async function executeJob(
   state: CronServiceState,
   job: CronJob,
   _nowMs: number,
-  _opts: { forced: boolean },
+  opts: { forced: boolean; slotAtMs?: number },
 ) {
   if (!job.state) {
     job.state = {};
@@ -1127,13 +1301,10 @@ export async function executeJob(
   job.state.lastError = undefined;
   emit(state, { jobId: job.id, action: "started", runAtMs: startedAt });
 
-  let coreResult: {
-    status: CronRunStatus;
-    delivered?: boolean;
-  } & CronRunOutcome &
-    CronRunTelemetry;
+  let coreResult: Awaited<ReturnType<typeof executeGatedJobCore>>;
+  const slotAtMs = opts.forced ? undefined : opts.slotAtMs;
   try {
-    coreResult = await executeJobCore(state, job);
+    coreResult = await executeGatedJobCore(state, job, { slotAtMs });
   } catch (err) {
     coreResult = { status: "error", error: String(err) };
   }
@@ -1145,6 +1316,8 @@ export async function executeJob(
     delivered: coreResult.delivered,
     startedAt,
     endedAt,
+    slotAtMs,
+    meteredTokens: coreResult.meteredTokens,
   });
 
   emitJobFinished(state, job, coreResult, startedAt);
@@ -1176,6 +1349,9 @@ function emitJobFinished(
     deliveryError: job.state.lastDeliveryError,
     sessionId: result.sessionId,
     sessionKey: result.sessionKey,
+    sources: result.sources,
+    actions: result.actions,
+    refusedFallbacks: result.refusedFallbacks,
     runAtMs,
     durationMs: job.state.lastDurationMs,
     nextRunAtMs: job.state.nextRunAtMs,
