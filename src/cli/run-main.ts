@@ -9,7 +9,12 @@ import { ensureBotCliOnPath } from "../infra/path-env.js";
 import { assertSupportedRuntime } from "../infra/runtime-guard.js";
 import { installUnhandledRejectionHandler } from "../infra/unhandled-rejections.js";
 import { enableConsoleCapture } from "../logging.js";
-import { getCommandPathWithRootOptions, getPrimaryCommand, hasHelpOrVersion } from "./argv.js";
+import {
+  getCommandPathWithRootOptions,
+  getPrimaryCommand,
+  hasFlag,
+  hasHelpOrVersion,
+} from "./argv.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 import { tryRouteCli } from "./route.js";
 import { normalizeWindowsArgv } from "./windows-argv.js";
@@ -95,11 +100,19 @@ export async function runCli(argv: string[] = process.argv) {
   // need cloud credentials, cloud-provisioned nodes (HANZO_PLAYGROUND_CLOUD_NODE=true)
   // which receive their credentials via environment variables and must not trigger
   // interactive OAuth — there is no TTY inside K8s pods — `migrate`, whose job
-  // is to write the first config from another install, and `doctor`, which
-  // diagnoses the machine as it is (an OpenClaw install included).
+  // is to write the first config from another install, `doctor`, which
+  // diagnoses the machine as it is, and non-interactive onboarding, which
+  // handles the explicitly selected provider and authentication itself.
   const cloudNode = isCloudNode();
   const primaryCmd = getPrimaryCommand(normalizedArgv);
-  if (!hasHelpOrVersion(normalizedArgv) && !cloudNode && !FIRST_RUN_EXEMPT.has(primaryCmd ?? "")) {
+  const nonInteractiveOnboard =
+    primaryCmd === "onboard" && hasFlag(normalizedArgv, "--non-interactive");
+  if (
+    !hasHelpOrVersion(normalizedArgv) &&
+    !cloudNode &&
+    !nonInteractiveOnboard &&
+    !FIRST_RUN_EXEMPT.has(primaryCmd ?? "")
+  ) {
     const { readConfigFileSnapshot } = await import("../config/config.js");
     const snapshot = await readConfigFileSnapshot();
     if (!snapshot.exists) {

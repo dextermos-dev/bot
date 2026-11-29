@@ -33,6 +33,22 @@ skills, and installs the gateway as a launchd/systemd user service so it stays u
 hanzo-bot onboard --install-daemon
 ```
 
+### Onboard with a local Engine
+
+Start Hanzo Engine on `127.0.0.1:1234` with a model available on disk. Use the model ID
+reported by `curl http://127.0.0.1:1234/v1/models` in the command below. A keyless
+loopback provider can be configured without a Hanzo Cloud sign-in or API key.
+
+```bash
+hanzo-bot onboard --non-interactive --accept-risk --mode local \
+  --auth-choice custom-api-key --custom-base-url http://127.0.0.1:1234/v1 \
+  --custom-model-id YOUR_LOCAL_MODEL_ID --custom-provider-id local-engine \
+  --gateway-bind loopback --skip-daemon --skip-channels --skip-skills --skip-health --skip-ui
+hanzo-bot agent --local --agent main --message "Say hello" --json
+```
+
+`--skip-health` skips the gateway check because this example runs the agent directly.
+
 ## Migrating from OpenClaw?
 
 Hanzo Bot is maintained independently by Hanzo AI. If you're moving from

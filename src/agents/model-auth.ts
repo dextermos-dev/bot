@@ -3,6 +3,7 @@ import { type Api, getEnvApiKey, type Model } from "@mariozechner/pi-ai";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { BotConfig } from "../config/config.js";
 import type { ModelProviderAuthMode, ModelProviderConfig } from "../config/types.js";
+import { isLoopbackHost } from "../gateway/net.js";
 import { getShellEnvAppliedKeys } from "../infra/shell-env.js";
 import {
   normalizeOptionalSecretInput,
@@ -42,7 +43,7 @@ function resolveProviderConfig(
     return matched?.[1];
   }
   return (
-    (providers[normalized] as ModelProviderConfig | undefined) ??
+    providers[normalized] ??
     Object.entries(providers).find(([key]) => normalizeProviderId(key) === normalized)?.[1]
   );
 }
@@ -72,13 +73,33 @@ function resolveSyntheticLocalProviderAuth(params: {
   provider: string;
 }): ResolvedProviderAuth | null {
   const normalizedProvider = normalizeProviderId(params.provider);
-  if (normalizedProvider !== "ollama") {
-    return null;
-  }
-
   const providerConfig = resolveProviderConfig(params.cfg, params.provider);
   if (!providerConfig) {
     return null;
+  }
+  if (normalizedProvider !== "ollama") {
+    if (
+      providerConfig.api !== "openai-completions" ||
+      providerConfig.auth != null ||
+      providerConfig.apiKey != null ||
+      providerConfig.authHeader === true
+    ) {
+      return null;
+    }
+    const endpoint = URL.parse(providerConfig.baseUrl);
+    if (
+      !endpoint ||
+      !["http:", "https:"].includes(endpoint.protocol) ||
+      !isLoopbackHost(endpoint.hostname)
+    ) {
+      return null;
+    }
+    // The OpenAI client requires a nonempty string even for a keyless local server.
+    return {
+      apiKey: "local-no-auth",
+      source: "models.providers (synthetic local key)",
+      mode: "api-key",
+    };
   }
 
   const hasApiConfig =
@@ -436,6 +457,10 @@ export function resolveModelAuthMode(
   }
 
   if (getCustomProviderApiKey(cfg, resolved)) {
+    return "api-key";
+  }
+
+  if (resolveSyntheticLocalProviderAuth({ cfg, provider: resolved })) {
     return "api-key";
   }
 

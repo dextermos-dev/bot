@@ -226,6 +226,43 @@ describe("getApiKeyForModel", () => {
     });
   });
 
+  it.each(["http://127.0.0.1:1234/v1", "http://localhost:8080/v1", "http://[::1]:1234/v1"])(
+    "resolves keyless OpenAI-compatible auth on %s",
+    async (baseUrl) => {
+      const resolved = await resolveApiKeyForProvider({
+        provider: "local-test",
+        store: { version: 1, profiles: {} },
+        cfg: {
+          models: {
+            providers: {
+              "local-test": { baseUrl, api: "openai-completions", models: [] },
+            },
+          },
+        },
+      });
+      expect(resolved.apiKey).toBe("local-no-auth");
+    },
+  );
+
+  it.each(["http://localhost.example.com:1234/v1", "http://127.0.0.1@example.com/v1"])(
+    "requires credentials when the model endpoint is %s",
+    async (baseUrl) => {
+      await expect(
+        resolveApiKeyForProvider({
+          provider: "local-test",
+          store: { version: 1, profiles: {} },
+          cfg: {
+            models: {
+              providers: {
+                "local-test": { baseUrl, api: "openai-completions", models: [] },
+              },
+            },
+          },
+        }),
+      ).rejects.toThrow('No API key found for provider "local-test"');
+    },
+  );
+
   it("resolves synthetic local auth key for configured ollama provider without apiKey", async () => {
     await withEnvAsync({ OLLAMA_API_KEY: undefined }, async () => {
       const resolved = await resolveApiKeyForProvider({
