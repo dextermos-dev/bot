@@ -217,10 +217,10 @@ describe("vnc.ticket", () => {
     expect(ticketFor("acme", "shared-pod").ok).toBe(false);
   });
 
-  it("an IAM gateway mints nothing for a connection without a hanzo.id session", () => {
+  it("an IAM gateway mints nothing for a connection without a hanzo.ai session", () => {
     const r = ticketFor(null, "acme-mac");
     expect(r.ok).toBe(false);
-    expect(r.error!.message).toContain("hanzo.id");
+    expect(r.error!.message).toContain("hanzo.ai");
   });
 
   it("the gateway's own screen is a SuperAdmin's, and no tenant's", () => {

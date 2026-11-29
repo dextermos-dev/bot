@@ -2,7 +2,7 @@
  * Auto-authentication for node host — ensures IAM credentials are available
  * before connecting to the cloud gateway.
  *
- * On first run (no saved credentials), opens a browser for OAuth login via hanzo.id.
+ * On first run (no saved credentials), opens a browser for OAuth login via hanzo.ai.
  * On subsequent runs, reuses saved credentials from auth-profiles.json.
  */
 
@@ -35,7 +35,7 @@ export async function ensureCloudAuth(): Promise<string | null> {
   // eslint-disable-next-line no-console
   console.log("Hanzo Cloud authentication required.");
   // eslint-disable-next-line no-console
-  console.log("Opening browser for sign-in via hanzo.id...");
+  console.log("Opening browser for sign-in via hanzo.ai...");
   // eslint-disable-next-line no-console
   console.log("No account? One will be created automatically.\n");
 
@@ -208,7 +208,7 @@ function waitForOAuthCallback(
 }
 
 /**
- * Exchange an authorization code for access/refresh tokens via hanzo.id token endpoint.
+ * Exchange an authorization code for access/refresh tokens via hanzo.ai token endpoint.
  */
 async function exchangeCodeForTokens(code: string): Promise<{
   access_token: string;

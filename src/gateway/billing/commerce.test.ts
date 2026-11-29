@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const CFG = { serverUrl: "https://hanzo.id/", clientId: "hanzo-bot" };
+const CFG = { serverUrl: "https://hanzo.ai/", clientId: "hanzo-bot" };
 
 function tokenResponse(token: string, expiresIn = 3600): Response {
   return new Response(
@@ -42,7 +42,7 @@ describe("appToken", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("https://hanzo.id/v1/iam/oauth/token");
+    expect(url).toBe("https://hanzo.ai/v1/iam/oauth/token");
     expect(init.method).toBe("POST");
     expect(init.headers["Content-Type"]).toBe("application/x-www-form-urlencoded");
     expect(init.headers.Authorization).toBe(

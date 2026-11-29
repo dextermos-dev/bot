@@ -11,7 +11,7 @@ Manage company brand channels and opted-in employee personal accounts (LinkedIn,
 - **Core Cloud API**: `https://api.hanzo.ai/v1/channel` & `https://api.hanzo.ai/v1/post` (native Hanzo IAM Bearer JWT or `HANZO_API_KEY`)
 - **Core CLI (`hanzo.sh`)**: `hanzo channels`, `hanzo connect`, `hanzo channel`, and `hanzo post`
 - **Unified MCP (`hanzo`)**: `hanzo` MCP `social` subsystem (`get_channel`, `get_channel_groups`, `post_channel_connect`, `put_channel_by_id_group`, `get_channel_by_id_analytics`, `get_post`, `post_post`, `post_post_by_id_publish`, `get_post_by_id_analytics`)
-- **Calendar & Composer Web UI**: `https://post.hanzo.ai` (Hanzo IAM SSO via `hanzo.id`; legacy `/api/public/*` routes are retired in favor of `/v1/channel` and `/v1/post`)
+- **Calendar & Composer Web UI**: `https://post.hanzo.ai` (Hanzo IAM SSO via `hanzo.ai`; legacy `/api/public/*` routes are retired in favor of `/v1/channel` and `/v1/post`)
 
 ## Employee Social Linking & Grouping (`hanzo.bot` / `hanzo.team` / `hanzo` CLI)
 
@@ -45,7 +45,7 @@ Every Hanzo team member can link and automate their social accounts in **two way
    - When the employee approves OAuth on LinkedIn / X / Meta / YouTube, the channel is sealed in Hanzo Cloud & `post.hanzo.ai` and **automatically assigned to their employee group (`groupName = "Jane Doe"`)**.
 
 2. **Self-Service Web UI (`https://post.hanzo.ai`)**:
-   - Sign in with **Hanzo** (`hanzo.id`) — `@hanzo.ai`, `@lux.network`, `@zoo.ngo`, and `@hanzo.team` accounts authenticate via native Hanzo IAM (`hanzo-postiz` policy).
+   - Sign in with **Hanzo** (`hanzo.ai`) — `@hanzo.ai`, `@lux.network`, `@zoo.ngo`, and `@hanzo.team` accounts authenticate via native Hanzo IAM (`hanzo-postiz` policy).
    - Click **Add Channel**, connect personal LinkedIn / X / Instagram / Facebook, and group under their name.
 
 ## Core `hanzo` CLI Usage

@@ -3,7 +3,7 @@
  *
  * Loads YAML recipes from this package's `recipes/` directory and
  * registers them with the bot's scheduler. Each recipe defines:
- *   - auth (OIDC via hanzo.id)
+ *   - auth (OIDC via hanzo.ai)
  *   - cron schedule
  *   - ingest fetcher
  *   - classify schema (model + JSON schema)

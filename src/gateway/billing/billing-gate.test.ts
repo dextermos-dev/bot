@@ -12,7 +12,7 @@ import * as client from "./iam-billing-client.js";
 
 const IAM_CONFIG = {
   mode: "iam" as const,
-  serverUrl: "https://hanzo.id",
+  serverUrl: "https://hanzo.ai",
   clientId: "bot",
   orgName: "hanzo",
   appName: "bot",

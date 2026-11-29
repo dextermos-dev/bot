@@ -55,7 +55,7 @@ export function registerSocialCli(program: Command) {
     .description("List connected channels (requires Hanzo IAM SSO — pending Task #28)")
     .action(() => {
       defaultRuntime.log(
-        "TODO: requires JWT from hanzo.id (IAM_CLIENT_ID=hanzo-social). Tracked as Task #28.",
+        "TODO: requires JWT from hanzo.ai (IAM_CLIENT_ID=hanzo-social). Tracked as Task #28.",
       );
     });
 
@@ -66,7 +66,7 @@ export function registerSocialCli(program: Command) {
     .requiredOption("--at <iso>", "ISO-8601 timestamp")
     .action(() => {
       defaultRuntime.log(
-        "TODO: requires JWT from hanzo.id (IAM_CLIENT_ID=hanzo-social). Tracked as Task #28.",
+        "TODO: requires JWT from hanzo.ai (IAM_CLIENT_ID=hanzo-social). Tracked as Task #28.",
       );
     });
 }

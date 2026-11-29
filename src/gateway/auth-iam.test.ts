@@ -96,11 +96,11 @@ describe("validateIamToken", () => {
   it("the platform's issuers, when the config names both, pass; an organization's issuer never does", async () => {
     const both = {
       ...config(),
-      serverUrl: "https://hanzo.id",
-      issuers: ["https://hanzo.ai"],
+      serverUrl: "https://hanzo.ai",
+      issuers: ["https://hanzo.id"],
       jwksUrl: `${issuer}/v1/iam/.well-known/jwks`,
     };
-    for (const iss of ["https://hanzo.id", "https://hanzo.ai"]) {
+    for (const iss of ["https://hanzo.ai", "https://hanzo.id"]) {
       const r = await validateIamToken(
         await sign({ sub: "u-5", orgs: [{ org: "acme" }] }, { iss }),
         both,
@@ -122,7 +122,7 @@ describe("validateIamToken", () => {
     const one = { ...both, issuers: undefined };
     expect(
       await validateIamToken(
-        await sign({ sub: "u-6", orgs: [{ org: "acme" }] }, { iss: "https://hanzo.ai" }),
+        await sign({ sub: "u-6", orgs: [{ org: "acme" }] }, { iss: "https://hanzo.id" }),
         one,
       ),
     ).toEqual({ ok: false, reason: "iam_signature_invalid" });

@@ -7,7 +7,7 @@ import { callerOrg } from "./bots-http.js";
 import type { NodeSession } from "./node-registry.js";
 import { mayWatch } from "./vnc-tickets.js";
 
-// A hanzo.id token as hanzoai/iam mints it (internal/oidc/jwt.go claims(),
+// A hanzo.ai token as hanzoai/iam mints it (internal/oidc/jwt.go claims(),
 // token.go subjectOf): `sub` is the opaque user id (u.Id, a UUID), `owner` is the
 // org of the APPLICATION the user logged in through, and the user's own org is the
 // first entry of the signed membership set `orgs` (mirrored in `groups`) — cloud's
@@ -72,7 +72,7 @@ async function login(home: string, sub: string, appOrg = "hanzo") {
   return r;
 }
 
-describe("red: the org a hanzo.id login acts in", () => {
+describe("red: the org a hanzo.ai login acts in", () => {
   it("is the user's home org (orgs[0]), not orgName or the app's owner", async () => {
     const acme = await login("acme", "5b0f7a52-0f1c-4d7e-9b7b-acme00000001");
     const evil = await login("evil", "9c1e2d33-7a4b-4c8d-8e9f-evil00000002");

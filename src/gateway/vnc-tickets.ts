@@ -7,7 +7,7 @@
  * screen it opens:
  *
  *   - a NODE's screen, to a viewer whose org OWNS that node — the node signed in
- *     with a hanzo.id token whose `owner` is the viewer's `owner`. A node with no
+ *     with a hanzo.ai token whose `owner` is the viewer's `owner`. A node with no
  *     owner (one that connected with the shared gateway token) belongs to no
  *     tenant, and no tenant may watch it.
  *   - the GATEWAY's own screen (no node), to a SuperAdmin only — `owner` is the
@@ -114,7 +114,7 @@ export function mayWatch(params: {
   const identity = client?.identity;
   const owner = identity?.method === "iam" ? (identity.owner ?? null) : null;
   if (multiTenant && !owner) {
-    return { ok: false, code: 401, message: "watching a screen needs a hanzo.id session" };
+    return { ok: false, code: 401, message: "watching a screen needs a hanzo.ai session" };
   }
   const node = nodeId ? registry.get(nodeId) : undefined;
   if (nodeId && !node) {

@@ -53,16 +53,16 @@ services:
       HANZO_AGENTS_CLOUD_K8S_ENABLED: "false"
       # DID/VC
       HANZO_AGENTS_DID_ENABLED: "false"
-      # IAM — UI bundle has https://hanzo.id baked in, so token proxy must
+      # IAM — UI bundle has https://hanzo.ai baked in, so token proxy must
       # forward to production IAM (where the auth codes are issued)
       HANZO_AGENTS_IAM_ENABLED: "true"
-      HANZO_AGENTS_IAM_ENDPOINT: https://hanzo.id
-      HANZO_AGENTS_IAM_PUBLIC_ENDPOINT: https://hanzo.id
+      HANZO_AGENTS_IAM_ENDPOINT: https://hanzo.ai
+      HANZO_AGENTS_IAM_PUBLIC_ENDPOINT: https://hanzo.ai
       HANZO_AGENTS_IAM_CLIENT_ID: hanzo-bot
       HANZO_AGENTS_IAM_ORGANIZATION: hanzo
       HANZO_AGENTS_IAM_APPLICATION: app-hanzobot
       # Never inline a value here: this repo is public. This is the CONFIDENTIAL
-      # half of the hanzo-bot registration on production hanzo.id — whoever holds
+      # half of the hanzo-bot registration on production hanzo.ai — whoever holds
       # it can redeem an auth code as this app, so a literal here is a live
       # credential published to anyone who reads the file. It can only arrive
       # from the environment. Source of truth is KMS: project hanzo, env prod,

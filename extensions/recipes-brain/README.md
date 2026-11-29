@@ -13,7 +13,7 @@ hanzo-bot brain drafts approve <id>    # sends via gmail
 hanzo-bot brain drafts reject  <id>    # logs as decline-fact for training
 ```
 
-See [`recipes/email.yaml`](./recipes/email.yaml) for the spec. Auth is OIDC via hanzo.id (single sign-on across all Hanzo services). Cron defaults to every 30 minutes — adjust per inbox volume.
+See [`recipes/email.yaml`](./recipes/email.yaml) for the spec. Auth is OIDC via hanzo.ai (single sign-on across all Hanzo services). Cron defaults to every 30 minutes — adjust per inbox volume.
 
 ## How a recipe runs
 
@@ -53,7 +53,7 @@ version: 1
 backend: notion
 
 auth:
-  provider: hanzo.id
+  provider: hanzo.ai
 
 cron: "0 */2 * * *"
 

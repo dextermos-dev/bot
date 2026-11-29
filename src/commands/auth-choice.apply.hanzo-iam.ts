@@ -196,7 +196,7 @@ export async function applyAuthChoiceHanzoIam(
         message: "Paste the redirect URL (or authorization code)",
         placeholder: `${redirectUri}?code=...&state=...`,
       });
-      const inputStr = String(input).trim();
+      const inputStr = input.trim();
       let code: string;
       try {
         const parsed = new URL(inputStr);
@@ -258,7 +258,7 @@ export async function applyAuthChoiceHanzoIam(
     await params.prompter.note(
       [
         "Trouble with Hanzo login?",
-        "1. Make sure hanzo.id is reachable",
+        "1. Make sure hanzo.ai is reachable",
         "2. Try again or use an API key provider instead",
         "3. Visit https://hanzo.bot/docs for help",
       ].join("\n"),

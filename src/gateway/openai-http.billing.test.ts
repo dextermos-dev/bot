@@ -35,7 +35,7 @@ const tokens: Record<string, { userId: string; owner?: string }> = {
 };
 
 const IAM = {
-  serverUrl: "https://hanzo.id",
+  serverUrl: "https://hanzo.ai",
   clientId: "hanzo-bot",
   orgName: "hanzo",
   appName: "hanzo-bot",

@@ -1,7 +1,7 @@
 /**
  * IAM (OIDC) Authentication for the Gateway.
  *
- * validateIamToken verifies a hanzo.id JWT and says who it is and which orgs it
+ * validateIamToken verifies a hanzo.ai JWT and says who it is and which orgs it
  * may act in. The OAuth flows (iam-oauth-http.ts) use the @hanzo/iam client.
  */
 
@@ -101,7 +101,7 @@ function keySetFor(url: string) {
 const APPLICATION = "application";
 
 /**
- * Validate a hanzo.id JWT: its signature against IAM's JWKS (config.jwksUrl, the
+ * Validate a hanzo.ai JWT: its signature against IAM's JWKS (config.jwksUrl, the
  * in-cluster address, or the issuer's own), its issuer against config.serverUrl and
  * config.issuers — pinned, one brand per gateway, each exact — and its expiry.
  *

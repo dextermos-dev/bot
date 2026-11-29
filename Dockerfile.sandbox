@@ -482,7 +482,7 @@ RUN mkdir -p /work /home/sandbox/go /home/sandbox/.cargo \
 # The CLI is hanzoai/cli's newest release. The install below asserts the version
 # each binary reports, so a pin and the bytes it fetched cannot disagree. 8.5.914
 # reads HANZO_API_KEY as every cloud command's bearer, and 8.5.1331+ accepts
-# https://hanzo.ai alongside https://hanzo.id as its IAM issuer — required when
+# https://hanzo.ai as its canonical IAM issuer — required when
 # apps/sandbox/cred.go hands the owner's RFC 8693 token to `hanzo auth login`
 # inside a sandbox pod (hanzo-inc/cloud#907).
 #

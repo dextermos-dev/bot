@@ -220,7 +220,7 @@ describe("gateway IAM hardening regression", () => {
     testState.gatewayAuth = {
       mode: "iam",
       iam: {
-        serverUrl: "https://hanzo.id",
+        serverUrl: "https://hanzo.ai",
         issuers: ["https://hanzo.ai", "https://hanzo.id"],
         jwksUrl,
         clientId: "hanzo-bot",
@@ -290,7 +290,7 @@ describe("gateway IAM hardening regression", () => {
     const forgedToken = await signJwt(
       forgedPrivateKey,
       { sub: "attacker", orgs: [{ org: "admin" }] },
-      { iss: "https://hanzo.id" },
+      { iss: "https://hanzo.ai" },
     );
     expect(
       (await fetch(`${base}/v1/models`, { headers: { Authorization: `Bearer ${forgedToken}` } }))
@@ -300,7 +300,7 @@ describe("gateway IAM hardening regression", () => {
     const expiredToken = await signJwt(
       validPrivateKey,
       { sub: "user-expired", orgs: [{ org: "hanzo" }] },
-      { iss: "https://hanzo.id", exp: Math.floor(Date.now() / 1000) - 120 },
+      { iss: "https://hanzo.ai", exp: Math.floor(Date.now() / 1000) - 120 },
     );
     expect(
       (await fetch(`${base}/v1/models`, { headers: { Authorization: `Bearer ${expiredToken}` } }))
@@ -323,10 +323,10 @@ describe("gateway IAM hardening regression", () => {
     }
   });
 
-  it("accepts valid JWTs from both https://hanzo.id and https://hanzo.ai on HTTP /v1/models", async () => {
+  it("accepts valid JWTs from both https://hanzo.ai and legacy https://hanzo.id on HTTP /v1/models", async () => {
     const base = `http://127.0.0.1:${gatewayPort}`;
 
-    for (const iss of ["https://hanzo.id", "https://hanzo.ai"]) {
+    for (const iss of ["https://hanzo.ai", "https://hanzo.id"]) {
       const token = await signJwt(
         validPrivateKey,
         { sub: `user-${iss}`, orgs: [{ org: "hanzo" }] },
@@ -353,7 +353,7 @@ describe("gateway IAM hardening regression", () => {
     const forgedToken = await signJwt(
       forgedPrivateKey,
       { sub: "attacker", orgs: [{ org: "admin" }] },
-      { iss: "https://hanzo.id" },
+      { iss: "https://hanzo.ai" },
     );
     const forgedAttempt = await wsConnectAttempt({
       port: gatewayPort,
@@ -365,7 +365,7 @@ describe("gateway IAM hardening regression", () => {
     const expiredToken = await signJwt(
       validPrivateKey,
       { sub: "user-expired", orgs: [{ org: "hanzo" }] },
-      { iss: "https://hanzo.id", exp: Math.floor(Date.now() / 1000) - 120 },
+      { iss: "https://hanzo.ai", exp: Math.floor(Date.now() / 1000) - 120 },
     );
     const expiredAttempt = await wsConnectAttempt({
       port: gatewayPort,

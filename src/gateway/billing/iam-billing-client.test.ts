@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const CFG = { serverUrl: "https://hanzo.id", clientId: "hanzo-bot" };
-const TOKEN_URL = "https://hanzo.id/v1/iam/oauth/token";
+const CFG = { serverUrl: "https://hanzo.ai", clientId: "hanzo-bot" };
+const TOKEN_URL = "https://hanzo.ai/v1/iam/oauth/token";
 const BASE = "http://cloud.hanzo.svc:8000";
 
 function json(body: unknown, status = 200): Response {

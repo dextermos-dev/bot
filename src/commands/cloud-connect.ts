@@ -9,7 +9,7 @@ import { openUrl } from "./onboard-helpers.js";
 // The IAM-registered public client is `hanzo-bot` (<org>-<app> naming), whose
 // redirectUris include this loopback callback and whose grantTypes are
 // authorization_code + refresh_token. Sending the bare "bot" is what produced
-// "Invalid client_id". Matches @hanzo/dev's hanzo.id login.
+// "Invalid client_id". Matches @hanzo/dev's hanzo.ai login.
 const IAM_CLIENT_ID = "hanzo-bot";
 const HANZO_REDIRECT_URI = "http://127.0.0.1:1456/oauth-callback";
 const HANZO_SCOPES = "openid profile email";
@@ -176,7 +176,7 @@ async function promptPasteCode(state: string): Promise<{ code: string; state: st
 }
 
 /**
- * First-run cloud connect: OAuth to hanzo.id, write remote gateway config.
+ * First-run cloud connect: OAuth to hanzo.ai, write remote gateway config.
  * Called when `npx @hanzo/bot` is run with no existing config.
  */
 export async function runFirstRunCloudConnect(): Promise<void> {
