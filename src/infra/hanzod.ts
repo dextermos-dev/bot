@@ -7,14 +7,22 @@ import path from "node:path";
 export const DEFAULT_HANZOD_ORIGIN = "http://127.0.0.1:3690";
 
 /** Default local Hanzo Engine origin (:1234). */
-export const DEFAULT_HANZO_ENGINE_ORIGIN =
-  process.env.HANZO_ENGINE_URL?.trim() || "http://127.0.0.1:1234";
+export const DEFAULT_HANZO_ENGINE_ORIGIN = "http://127.0.0.1:1234";
 
-/** Hosted Hanzo Cloud API origin (defaults to api.hanzo.ai, overridable via HANZO_CLOUD_URL). */
-export const DEFAULT_HANZO_CLOUD_ORIGIN =
-  process.env.HANZO_CLOUD_URL?.trim() ||
-  process.env.HANZO_API_BASE?.trim() ||
-  "https://api.hanzo.ai";
+/** Hosted Hanzo Cloud API origin (overridable per call via HANZO_CLOUD_URL / HANZO_API_BASE). */
+export const DEFAULT_HANZO_CLOUD_ORIGIN = "https://api.hanzo.ai";
+
+export function resolveHanzoEngineOrigin(env: NodeJS.ProcessEnv = process.env): string {
+  return (env.HANZO_ENGINE_URL?.trim() || DEFAULT_HANZO_ENGINE_ORIGIN).replace(/\/+$/, "");
+}
+
+export function resolveHanzoCloudOrigin(env: NodeJS.ProcessEnv = process.env): string {
+  return (
+    env.HANZO_CLOUD_URL?.trim() ||
+    env.HANZO_API_BASE?.trim() ||
+    DEFAULT_HANZO_CLOUD_ORIGIN
+  ).replace(/\/+$/, "");
+}
 
 export interface GatewayStatus {
   connected: boolean;

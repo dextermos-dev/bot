@@ -26,8 +26,11 @@ describe("Offline-first Hanzo Bot Onboarding (:1234 and :8080)", () => {
       process.env.HANZO_CLOUD_URL = "http://127.0.0.1:8080";
 
       const client = new HanzodBotClient();
-      expect(client.localBaseUrl).toBe("http://127.0.0.1:1234");
+      expect(client.localBaseUrl).toBe("http://127.0.0.1:3690");
+      expect(client.engineBaseUrl).toBe("http://127.0.0.1:1234");
       expect(client.cloudBaseUrl).toBe("http://127.0.0.1:8080");
+      process.env.HANZO_CLOUD_URL = "http://127.0.0.1:9090";
+      expect(client.cloudBaseUrl).toBe("http://127.0.0.1:9090");
     } finally {
       if (prevEngine !== undefined) {
         process.env.HANZO_ENGINE_URL = prevEngine;
